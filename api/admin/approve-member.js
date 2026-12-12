@@ -24,6 +24,7 @@ export default async function handler(req, res) {
     }
 
     const requestId = String(req.body?.requestId ?? "").trim();
+    const requestEmail = String(req.body?.requestEmail ?? "").trim().toLowerCase();
     const memberId = String(req.body?.memberId ?? "").trim().toUpperCase();
     const bodyAdminEmail = String(req.body?.adminEmail ?? "").trim().toLowerCase();
     const authenticatedEmail = String(admin.email ?? "").trim().toLowerCase();
@@ -47,22 +48,40 @@ export default async function handler(req, res) {
       throw new ApiError(400, "invalid-argument", "adminEmail is required");
     }
 
-    const memberRef = db.collection("users").doc(requestId);
     const accessRequestRef = db.collection("loginAccessRequests").doc(requestId);
     const mappingKey = createHash("sha256").update(memberId).digest("hex");
     const mappingRef = db.collection("memberIds").doc(mappingKey);
+    let targetUid;
+    let targetEmail;
 
     await db.runTransaction(async (transaction) => {
-      const memberSnapshot = await transaction.get(memberRef);
       const accessRequestSnapshot = await transaction.get(accessRequestRef);
       const mappingSnapshot = await transaction.get(mappingRef);
 
-      if (!memberSnapshot.exists && !accessRequestSnapshot.exists) {
-        throw new ApiError(404, "not-found", "Approval request not found");
+      const accessRequestData = accessRequestSnapshot.data();
+      targetEmail = (
+        requestEmail ||
+        accessRequestData?.email ||
+        accessRequestData?.requestEmail ||
+        ""
+      ).toLowerCase();
+      if (!targetEmail) {
+        throw new ApiError(
+          400,
+          "invalid-argument",
+          "requestEmail is required",
+        );
+      }
+      if (targetEmail === adminEmail) {
+        throw new ApiError(
+          400,
+          "invalid-argument",
+          "Cannot assign member ID to admin",
+        );
       }
 
       if (mappingSnapshot.exists &&
-          mappingSnapshot.data()?.uid !== requestId) {
+          mappingSnapshot.data()?.email !== targetEmail) {
         throw new ApiError(
           409,
           "already-exists",
@@ -70,8 +89,29 @@ export default async function handler(req, res) {
         );
       }
 
+      const usersByEmail = await db.collection("users")
+        .where("email", "==", targetEmail)
+        .limit(1)
+        .get();
+      let targetSnapshot;
+      if (!usersByEmail.empty) {
+        targetSnapshot = usersByEmail.docs[0];
+        targetUid = targetSnapshot.id;
+      } else if (accessRequestData?.userId) {
+        targetUid = String(accessRequestData.userId);
+        targetSnapshot = await transaction.get(
+          db.collection("users").doc(targetUid),
+        );
+      } else {
+        targetUid = createHash("sha256").update(targetEmail).digest("hex");
+        targetSnapshot = await transaction.get(
+          db.collection("users").doc(targetUid),
+        );
+      }
+      const targetRef = db.collection("users").doc(targetUid);
+
       const currentMemberId =
-        String(memberSnapshot.data()?.memberId ?? "").trim().toUpperCase();
+        String(targetSnapshot?.data()?.memberId ?? "").trim().toUpperCase();
       if (currentMemberId && currentMemberId !== memberId) {
         const currentMappingKey = createHash("sha256")
           .update(currentMemberId)
@@ -80,20 +120,37 @@ export default async function handler(req, res) {
           .doc(currentMappingKey);
         const currentMapping = await transaction.get(currentMappingRef);
         if (currentMapping.exists &&
-            currentMapping.data()?.uid === requestId) {
+            (currentMapping.data()?.userId === targetUid ||
+             currentMapping.data()?.uid === targetUid)) {
           transaction.delete(currentMappingRef);
         }
       }
 
-      if (memberSnapshot.exists) {
-        transaction.update(memberRef, {
+      if (targetSnapshot?.exists) {
+        transaction.update(targetRef, {
           memberId,
           kycStatus: "approved",
+          status: "approved",
+        });
+      } else {
+        transaction.set(targetRef, {
+          email: targetEmail,
+          fullName: accessRequestData?.fullName ??
+            targetSnapshot?.data()?.fullName ??
+            "",
+          phone: accessRequestData?.phone ?? "",
+          memberId,
+          kycStatus: "approved",
+          status: "approved",
+          role: "customer",
+          createdAt: FieldValue.serverTimestamp(),
         });
       }
 
       transaction.set(mappingRef, {
-        uid: requestId,
+        memberId,
+        userId: targetUid,
+        email: targetEmail,
         assignedAt: FieldValue.serverTimestamp(),
         assignedBy: admin.uid,
       });
@@ -101,6 +158,8 @@ export default async function handler(req, res) {
       if (accessRequestSnapshot.exists) {
         transaction.update(accessRequestRef, {
           memberId,
+          userId: targetUid,
+          email: targetEmail,
           status: "approved",
           approvedAt: FieldValue.serverTimestamp(),
           approvedBy: adminEmail,
@@ -112,6 +171,8 @@ export default async function handler(req, res) {
       success: true,
       memberId,
       requestId,
+      targetUid,
+      targetEmail,
     });
   } catch (error) {
     return sendApiError(res, error);

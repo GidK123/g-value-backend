@@ -12,6 +12,7 @@ export default async function handler(req, res) {
     await verifyAppCheck(req, appCheck);
 
     const fullName = String(req.body?.fullName ?? "").trim();
+    const email = String(req.body?.email ?? "").trim().toLowerCase();
     const phone = normalizedPhone(String(req.body?.phone ?? ""));
     const memberId = String(req.body?.memberId ?? "").trim();
     const ghanaCardNumber = String(req.body?.ghanaCardNumber ?? "")
@@ -19,6 +20,7 @@ export default async function handler(req, res) {
       .toUpperCase();
     const branch = String(req.body?.branch ?? "").trim();
     if (fullName.length < 2 || fullName.length > 120 ||
+        !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
         !/^\+233\d{9}$/.test(phone) ||
         memberId.length > 64 ||
         ghanaCardNumber.length < 5 || ghanaCardNumber.length > 40 ||
@@ -55,6 +57,7 @@ export default async function handler(req, res) {
 
     await db.collection("loginAccessRequests").add({
       fullName,
+      email,
       phone,
       memberId,
       ghanaCardNumber,
