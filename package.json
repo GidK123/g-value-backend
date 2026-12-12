@@ -1,0 +1,10 @@
+{
+  "name": "g-value-backend",
+  "type": "module",
+  "scripts": {
+    "test": "node --test"
+  },
+  "dependencies": {
+    "firebase-admin": "^13.0.0"
+  }
+}
